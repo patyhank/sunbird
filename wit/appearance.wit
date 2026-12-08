@@ -34,7 +34,8 @@ interface appearance {
    open-themes-folder: func() -> result<_, look-error>;
    /// Installed font families.
    fonts: func() -> result<list<string>, look-error>;
-   /// An empty name keeps Discord's font for that slot.
+   /// Each slot takes family names separated by commas. The first replaces Discord's font, an
+   /// empty one keeping it, and on Windows the others draw what it lacks, in order.
    set-fonts: func(main: string, mono: string) -> result<look, look-error>;
    /// Asks the user for a TTF or OTF file. False when they cancel.
    import-font: async func() -> result<bool, look-error>;

@@ -32,8 +32,12 @@ use sunbird::plugin::{
    },
 };
 
-/// The two font slots desktop has, by setting and storage key.
-const SLOTS: [(&str, &str); 2] = [("main", "Main font"), ("mono", "Code font")];
+/// The two font slots desktop has: setting and storage key, title, and the
+/// family Discord draws them with.
+const SLOTS: [(&str, &str, &str); 2] = [
+   ("main", "Main font", "gg sans"),
+   ("mono", "Code font", "gg sans mono"),
+];
 
 thread_local! {
    static FAMILIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -80,68 +84,87 @@ fn show_fonts() {
    }
 }
 
-/// The setting holds the search, and the family picked from its matches is stored.
-async fn search(slot: &str, query: &str) {
-   let wanted = query.trim().to_lowercase();
-   if wanted.is_empty() {
-      storage::delete(slot);
-      return show_fonts();
-   }
-   let matches = FAMILIES.with_borrow(|families| {
-      families
-         .iter()
-         .find(|name| name.to_lowercase() == wanted)
+/// The family `name` searches for among the installed ones and Discord's own:
+/// its exact match, the only one containing it, or the one picked from those.
+async fn pick(discord: &str, name: &str) -> Option<String> {
+   let wanted = name.to_lowercase();
+   let matches: Vec<String> = FAMILIES.with_borrow(|families| {
+      let all = || std::iter::once(discord).chain(families.iter().map(String::as_str));
+      all()
+         .find(|family| family.to_lowercase() == wanted)
          .map_or_else(
             || {
-               families
-                  .iter()
-                  .filter(|name| name.to_lowercase().contains(&wanted))
-                  .cloned()
+               all()
+                  .filter(|family| family.to_lowercase().contains(&wanted))
+                  .map(str::to_owned)
                   .collect()
             },
-            |exact| vec![exact.clone()],
+            |exact| vec![exact.to_owned()],
          )
    });
-   let font = match matches.as_slice() {
+   match matches.as_slice() {
       [] => {
          let _ = choose(
             Some("No fonts found".to_owned()),
-            Some(query.to_owned()),
+            Some(name.to_owned()),
             vec![row("OK")],
          )
          .await;
-         return;
+         None
       },
-      [only] => only.clone(),
+      [only] => Some(only.clone()),
       many => {
          let shown = &many[..many.len().min(30)];
-         let rows = shown.iter().map(|name| row(name)).collect();
+         let rows = shown.iter().map(|family| row(family)).collect();
          let title = format!("{} fonts", many.len());
-         let Some(index) = choose(Some(title), None, rows).await else {
-            return;
-         };
-         let Some(font) = shown.get(index as usize) else {
-            return;
-         };
-         font.clone()
+         let index = choose(Some(title), Some(name.to_owned()), rows).await?;
+         shown.get(index as usize).cloned()
       },
-   };
-   let _ = storage::set(slot, &quoted(&font));
+   }
+}
+
+/// The setting holds a search per comma, and the families picked from their
+/// matches are stored as a list in the same order. Discord's own family only
+/// counts first, where it keeps Discord's font ahead of the others.
+async fn search(slot: &str, discord: &str, query: &str) {
+   let names: Vec<&str> = query
+      .split(',')
+      .map(str::trim)
+      .filter(|name| !name.is_empty())
+      .collect();
+   if names.is_empty() {
+      storage::delete(slot);
+      return show_fonts();
+   }
+   let mut fonts: Vec<String> = Vec::new();
+   for name in names {
+      let Some(font) = pick(discord, name).await else {
+         return;
+      };
+      if font == discord {
+         if fonts.is_empty() {
+            fonts.push(String::new());
+         }
+      } else if !fonts.contains(&font) {
+         fonts.push(font);
+      }
+   }
+   let _ = storage::set(slot, &quoted(&fonts.join(", ")));
    show_fonts();
 }
 
 fn define_desktop() {
-   define(
-      &SLOTS
-         .map(|(key, title)| {
-            Spec {
-               key:         key.to_owned(),
-               title:       title.to_owned(),
-               description: Some("Font name to search for, empty for default".to_owned()),
-               kind:        Kind::Text(String::new()),
-            }
-         }),
-   );
+   define(&SLOTS.map(|(key, title, discord)| {
+      Spec {
+         key:         key.to_owned(),
+         title:       title.to_owned(),
+         description: Some(format!(
+            "Font names separated by commas, each drawing what the ones before it lack. {discord} \
+             is Discord's, empty for default"
+         )),
+         kind:        Kind::Text(String::new()),
+      }
+   }));
 }
 
 fn define_phone() {
@@ -209,7 +232,7 @@ struct FontChanger;
    platform: ["android", "desktop"],
    grants: [],
    description: "Change Discord's fonts on desktop or import a font on Android",
-   version: "0.2.0",
+   version: "0.3.0",
    author: "klfnn",
 )]
 impl Plugin for FontChanger {
@@ -239,8 +262,11 @@ impl Plugin for FontChanger {
       };
       match key.as_str() {
          "font" => select(face(&text), true).await,
-         slot @ ("main" | "mono") => search(slot, &text).await,
-         _ => {},
+         slot => {
+            if let Some((_, _, discord)) = SLOTS.iter().find(|(key, ..)| *key == slot) {
+               search(slot, discord, &text).await;
+            }
+         },
       }
    }
 

@@ -1090,7 +1090,9 @@ declare namespace Phoenix {
     supported(): boolean;
     /// Installed families by their English name, sorted.
     list(): string[];
-    /// `main` replaces gg sans and ABC Ginto, `mono` replaces gg sans mono (code blocks).
+    /// `main` replaces gg sans and ABC Ginto, `mono` replaces gg sans mono (code blocks). Each
+    /// takes family names separated by commas: the first replaces Discord's, an empty one keeping
+    /// it, and on Windows the others draw what it lacks, in order.
     set(fonts: { main?: string; mono?: string }): void;
     clear(): void;
   }

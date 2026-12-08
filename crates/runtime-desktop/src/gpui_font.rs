@@ -5,6 +5,10 @@
 //! and `gg sans mono` the code font, so a change shows once text is laid out
 //! again. Families the system can't find fall back to its UI font, as GPUI
 //! does for any font.
+//!
+//! Each slot takes a comma-separated list. Its first family is the one
+//! swapped in, and on Windows the others draw what that one lacks, through the
+//! DirectWrite fallback every layout gets.
 
 use std::sync::{
    PoisonError,
@@ -14,11 +18,32 @@ use std::sync::{
 /// The main and code families, empty for Discord's own.
 static FONTS: RwLock<(&'static str, &'static str)> = RwLock::new(("", ""));
 
-/// Sets both families, `""` keeping Discord's.
+/// Discord's code font, which a layout names when no code font is set.
+#[cfg(windows)]
+const DISCORD_MONO: &str = "gg sans mono";
+
+/// Sets both slots from family lists, an empty first family keeping Discord's.
 pub fn set(main: &str, mono: &str) {
-   let main = crate::gpui::intern_str(main.trim());
-   let mono = crate::gpui::intern_str(mono.trim());
+   let (main, main_rest) = split(main);
+   let (mono, mono_rest) = split(mono);
+   #[cfg(windows)]
+   dwrite::fall_back_to(
+      &main_rest,
+      &mono_rest,
+      if mono.is_empty() { DISCORD_MONO } else { mono },
+   );
+   #[cfg(not(windows))]
+   let _ = (main_rest, mono_rest);
+   let main = crate::gpui::intern_str(main);
+   let mono = crate::gpui::intern_str(mono);
    *FONTS.write().unwrap_or_else(PoisonError::into_inner) = (main, mono);
+}
+
+/// A comma-separated list's first family, and the named ones after it.
+fn split(list: &str) -> (&str, Vec<&str>) {
+   let mut names = list.split(',').map(str::trim);
+   let first = names.next().unwrap_or_default();
+   (first, names.filter(|name| !name.is_empty()).collect())
 }
 
 pub fn clear() {
@@ -69,6 +94,7 @@ mod dwrite {
    type Com = *mut *const usize;
 
    #[repr(C)]
+   #[derive(PartialEq, Eq)]
    struct Guid(u32, u16, u16, [u8; 8]);
 
    static IID_IDWRITE_FACTORY: Guid = Guid(0xB859_EE5A, 0xD838, 0x4B5B, [
@@ -103,6 +129,9 @@ mod dwrite {
    /// in Japanese.
    const JAPANESE_FAMILIES: [&str; 2] = ["Noto Sans JP", "Meiryo"];
 
+   /// Every code point, for the families a slot lists after its first.
+   const ALL: [[u32; 2]; 1] = [[0, 0x10_FFFF]];
+
    /// Kana and CJK punctuation, kanji with their extension blocks, and the
    /// full-width forms.
    const JAPANESE_RANGES: [[u32; 2]; 6] = [
@@ -124,9 +153,34 @@ mod dwrite {
    type OutFn = unsafe extern "system" fn(Com, *mut Com) -> i32;
    type CreateTextLayout =
       unsafe extern "system" fn(Com, *const u16, u32, Com, f32, f32, *mut Com) -> i32;
+   /// `IDWriteFontFallbackBuilder::AddMapping`.
+   type AddMapping = unsafe extern "system" fn(
+      Com,
+      *const [u32; 2],
+      u32,
+      *const *const u16,
+      u32,
+      Com,
+      *const u16,
+      *const u16,
+      f32,
+   ) -> i32;
 
    static ORIGINAL: OnceLock<CreateTextLayout> = OnceLock::new();
+   /// The fallback each new layout gets. One a font change replaces is never
+   /// released, since a layout on Discord's UI thread may be taking it.
    static FALLBACK: AtomicPtr<*const usize> = AtomicPtr::new(std::ptr::null_mut());
+
+   /// Families that draw any character their `base` font lacks, or any
+   /// font's with no `base`.
+   struct Mapping<'a> {
+      base:     Option<&'a str>,
+      families: &'a [&'a str],
+   }
+
+   fn wide(text: &str) -> Vec<u16> {
+      text.encode_utf16().chain([0]).collect()
+   }
 
    /// The `*out` a successful `call` wrote.
    fn out(what: &str, call: impl FnOnce(*mut Com) -> i32) -> Result<Com, String> {
@@ -171,66 +225,126 @@ mod dwrite {
       hr
    }
 
+   /// A fallback that tries `mappings` in order, then draws Japanese with
+   /// [`JAPANESE_FAMILIES`], then falls back as the system does.
+   ///
+   /// # Safety
+   ///
+   /// `factory` is a live `IDWriteFactory2`.
+   unsafe fn build(factory: Com, mappings: &[Mapping<'_>]) -> Result<Com, String> {
+      let japanese = JAPANESE_FAMILIES.map(wide);
+      let japanese = japanese.each_ref().map(Vec::as_ptr);
+      // SAFETY: slots 26 and 27 of `IDWriteFactory2` are
+      // `GetSystemFontFallback` and `CreateFontFallbackBuilder`, and the
+      // builder's 3, 4 and 5 are `AddMapping`, `AddMappings` and
+      // `CreateFontFallback`. Every name outlives the call reading it, a null
+      // collection and locale mean the system's and any, and a null base
+      // family means any.
+      unsafe {
+         let create_builder: OutFn = method(factory, 27);
+         let builder = out("CreateFontFallbackBuilder", |o| create_builder(factory, o))?;
+         let add_mapping: AddMapping = method(builder, 3);
+         let map = |ranges: &[[u32; 2]], names: &[*const u16], base: *const u16| {
+            let count = |len: usize| u32::try_from(len).map_err(|err| err.to_string());
+            let hr = add_mapping(
+               builder,
+               ranges.as_ptr(),
+               count(ranges.len())?,
+               names.as_ptr(),
+               count(names.len())?,
+               std::ptr::null_mut(),
+               std::ptr::null(),
+               base,
+               1.0,
+            );
+            if hr < 0 {
+               Err(format!("AddMapping failed: {hr:#x}"))
+            } else {
+               Ok(())
+            }
+         };
+         let built = (|| {
+            for mapping in mappings {
+               let names = mapping
+                  .families
+                  .iter()
+                  .map(|name| wide(name))
+                  .collect::<Vec<_>>();
+               let names = names.iter().map(Vec::as_ptr).collect::<Vec<_>>();
+               let base = mapping.base.map(wide);
+               map(
+                  &ALL,
+                  &names,
+                  base.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+               )?;
+            }
+            map(&JAPANESE_RANGES, &japanese, std::ptr::null())?;
+            let get_system: OutFn = method(factory, 26);
+            let system = out("GetSystemFontFallback", |o| get_system(factory, o))?;
+            let add_mappings: unsafe extern "system" fn(Com, Com) -> i32 = method(builder, 4);
+            let hr = add_mappings(builder, system);
+            release(system);
+            if hr < 0 {
+               return Err(format!("AddMappings failed: {hr:#x}"));
+            }
+            let create: OutFn = method(builder, 5);
+            out("CreateFontFallback", |o| create(builder, o))
+         })();
+         release(builder);
+         built
+      }
+   }
+
+   /// Draws what a font lacks with `main` and, where `mono_base` (the code
+   /// font) draws, `mono` ahead of that, before the fallback without them.
+   pub(super) fn fall_back_to(main: &[&str], mono: &[&str], mono_base: &str) {
+      if FALLBACK.load(Ordering::Acquire).is_null() {
+         return;
+      }
+      let mut mappings = Vec::new();
+      if !mono.is_empty() {
+         mappings.push(Mapping {
+            base:     Some(mono_base),
+            families: mono,
+         });
+      }
+      if !main.is_empty() {
+         mappings.push(Mapping {
+            base:     None,
+            families: main,
+         });
+      }
+      // SAFETY: a shared factory (kind 0) written on success, released once
+      // the fallback is built.
+      let built = unsafe {
+         out("DWriteCreateFactory", |o| {
+            DWriteCreateFactory(0, &raw const IID_IDWRITE_FACTORY2, o)
+         })
+         .and_then(|factory| {
+            let built = build(factory, &mappings);
+            release(factory);
+            built
+         })
+      };
+      match built {
+         Ok(fallback) => FALLBACK.store(fallback, Ordering::Release),
+         Err(err) => log::warn!("desktop fonts: fallback families: {err}"),
+      }
+   }
+
    /// Gives every new DirectWrite layout a fallback that draws Japanese with
    /// [`JAPANESE_FAMILIES`] ahead of the system's, which picks Yu Gothic UI
    /// whatever Discord's language. GPUI never sets one itself.
    pub(super) fn fall_back_to_japanese() -> Result<(), String> {
-      let names =
-         JAPANESE_FAMILIES.map(|family| family.encode_utf16().chain([0]).collect::<Vec<u16>>());
-      let names = names.each_ref().map(Vec::as_ptr);
       // SAFETY: a shared factory (kind 0) lives for the process, and its
-      // vtable is the one every factory in the process shares. Slots 26 and 27
-      // are `IDWriteFactory2::GetSystemFontFallback` and
-      // `CreateFontFallbackBuilder`, the builder's 3, 4 and 5 are `AddMapping`,
-      // `AddMappings` and `CreateFontFallback`, and the factory's 18 is
-      // `CreateTextLayout`, an aligned word in dwrite.dll. A null collection,
-      // locale and base family mean the system's and any. `FALLBACK` and
-      // `ORIGINAL` are set before the detour can run.
+      // vtable is the one every factory in the process shares. The factory's
+      // slot 18 is `CreateTextLayout`, an aligned word in dwrite.dll.
+      // `FALLBACK` and `ORIGINAL` are set before the detour can run.
       unsafe {
          let factory = out("DWriteCreateFactory", |o| {
             DWriteCreateFactory(0, &raw const IID_IDWRITE_FACTORY2, o)
          })?;
-         let create_builder: OutFn = method(factory, 27);
-         let builder = out("CreateFontFallbackBuilder", |o| create_builder(factory, o))?;
-         let add_mapping: unsafe extern "system" fn(
-            Com,
-            *const [u32; 2],
-            u32,
-            *const *const u16,
-            u32,
-            Com,
-            *const u16,
-            *const u16,
-            f32,
-         ) -> i32 = method(builder, 3);
-         let hr = add_mapping(
-            builder,
-            JAPANESE_RANGES.as_ptr(),
-            6,
-            names.as_ptr(),
-            2,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1.0,
-         );
-         let get_system: OutFn = method(factory, 26);
-         let system = out("GetSystemFontFallback", |o| get_system(factory, o))?;
-         let add_mappings: unsafe extern "system" fn(Com, Com) -> i32 = method(builder, 4);
-         let hr = if hr < 0 {
-            hr
-         } else {
-            add_mappings(builder, system)
-         };
-         release(system);
-         let create: OutFn = method(builder, 5);
-         let fallback = if hr < 0 {
-            Err(format!("AddMapping failed: {hr:#x}"))
-         } else {
-            out("CreateFontFallback", |o| create(builder, o))
-         };
-         release(builder);
-         FALLBACK.store(fallback?, Ordering::Release);
+         FALLBACK.store(build(factory, &[])?, Ordering::Release);
 
          let slot = (*factory).add(18) as usize;
          let _ = ORIGINAL.set(method(factory, 18));
@@ -585,5 +699,24 @@ mod hook {
       let original = *ORIGINAL.wait();
       // SAFETY: the trampoline runs the original with Discord's arguments.
       unsafe { original(system, family) }
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::split;
+
+   #[test]
+   fn a_list_is_its_first_family_and_the_named_ones_after() {
+      assert_eq!(split(""), ("", vec![]));
+      assert_eq!(split("Inter"), ("Inter", vec![]));
+      assert_eq!(
+         split(" Inter , Noto Sans TC,, "),
+         ("Inter", vec!["Noto Sans TC"])
+      );
+      assert_eq!(
+         split(", Microsoft JhengHei UI"),
+         ("", vec!["Microsoft JhengHei UI"])
+      );
    }
 }
