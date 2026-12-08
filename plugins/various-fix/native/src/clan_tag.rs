@@ -35,8 +35,9 @@ use phoenix_sigs::{
 
 use crate::host;
 
-/// The type name `ClanTag`'s element carries, for GPUI's debugging.
-const TYPE_NAME: &[u8] = b"mana_html::hosted::clan_tag::ClanTag";
+/// The end of the type name `ClanTag`'s element carries, for GPUI's
+/// debugging. The crate it starts with differs between Discord builds.
+const TYPE_NAME: &[u8] = b"::hosted::clan_tag::ClanTag";
 
 /// How much faster than the rest of its row the tag's box gives up room:
 /// enough that it shrinks to nothing before the name shrinks at all.
@@ -126,15 +127,13 @@ fn locate_target(ix: &Index<'_>) -> Result<usize, String> {
    const MOST_BYTES: usize = 0x200;
    const FEWEST_CALLERS: usize = 3;
    let mut best: Option<(usize, usize)> = None;
-   for hit in ix.text(TYPE_NAME) {
-      for func in ix.loaders(hit..hit + 1).iter() {
-         if func.size() > MOST_BYTES {
-            continue;
-         }
-         let callers = ix.call_sites(func.start).len();
-         if best.is_none_or(|(_, most)| callers > most) {
-            best = Some((func.start, callers));
-         }
+   for func in ix.literal(TYPE_NAME).iter() {
+      if func.size() > MOST_BYTES {
+         continue;
+      }
+      let callers = ix.call_sites(func.start).len();
+      if best.is_none_or(|(_, most)| callers > most) {
+         best = Some((func.start, callers));
       }
    }
    match best {

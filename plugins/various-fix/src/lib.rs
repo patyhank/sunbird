@@ -8,8 +8,8 @@ use sunbird::plugin::{
 
 /// The native library, built from `native/` for Windows x64.
 const LIBRARY: &str =
-   "https://github.com/patyhank/sunbird/releases/download/various-fix-v0.1.0/various_fix_native.dll";
-const LIBRARY_SHA256: &str = "ec76645a4f89f063deb94fcf2bc904745ec4f6c4257de5afb2fe2aee7ea90230";
+   "https://github.com/patyhank/sunbird/releases/download/various-fix-v0.1.1/various_fix_native.dll";
+const LIBRARY_SHA256: &str = "c8f08ec050c56ce8117ce92015a4e66eaf12614dc43bef3b1e690f78f91dac32";
 
 struct VariousFix;
 
@@ -17,7 +17,7 @@ struct VariousFix;
    platform: "desktop",
    grants: [native],
    description: "Server tags give way to names in narrow rows, and server initials draw with your system's font",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "patyhank",
 )]
 impl Plugin for VariousFix {
