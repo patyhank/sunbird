@@ -1,0 +1,30 @@
+use sunbird::plugin::{
+   log::{
+      Level,
+      write,
+   },
+   native::load,
+};
+
+/// The native library, built from `native/` for Windows x64.
+const LIBRARY: &str =
+   "https://github.com/patyhank/sunbird/releases/download/various-fix-v0.1.0/various_fix_native.dll";
+const LIBRARY_SHA256: &str = "ec76645a4f89f063deb94fcf2bc904745ec4f6c4257de5afb2fe2aee7ea90230";
+
+struct VariousFix;
+
+#[sunbird_sdk::plugin(
+   platform: "desktop",
+   grants: [native],
+   description: "Server tags give way to names in narrow rows, and server initials draw with your system's font",
+   version: "0.1.0",
+   author: "patyhank",
+)]
+impl Plugin for VariousFix {
+   async fn init() -> Result<(), String> {
+      if let Err(err) = load(LIBRARY.to_owned(), LIBRARY_SHA256.to_owned()).await {
+         write(Level::Warn, &format!("native library: {err}"));
+      }
+      Ok(())
+   }
+}

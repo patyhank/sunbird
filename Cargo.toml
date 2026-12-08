@@ -19,6 +19,7 @@ members  = [
   "crates/ui-desktop",
   "crates/ui-mobile",
   "crates/wire",
+  "plugins/various-fix/native",
 ]
 resolver = "3"
 

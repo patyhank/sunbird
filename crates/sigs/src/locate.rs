@@ -87,6 +87,8 @@ pub mod sticker;
 #[cfg(desktop_locators)]
 pub mod svg;
 #[cfg(desktop_locators)]
+pub mod svg_font;
+#[cfg(desktop_locators)]
 pub mod stream;
 #[cfg(desktop_locators)]
 pub mod user_link;
@@ -1598,6 +1600,15 @@ pub const LOCATORS: &[Locator] = &[
       name:     "resolve font",
       families: DESKTOP,
       run:      |ix| resolve_font(ix).and_then(|func| hookable(ix, func.start)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "svg font fallback",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = svg_font::svg_fallback(ix)?;
+         Ok(format!("{} {found:x?}", hookable(ix, found.select)?))
+      },
    },
 ];
 

@@ -80,6 +80,11 @@
 !plugins/*/src/**/*.png
 !plugins/*/src/**/*.rs
 !plugins/*/src/**/*.ts
+!plugins/*/native/
+!plugins/*/native/Cargo.toml
+!plugins/*/native/src/
+!plugins/*/native/src/**/
+!plugins/*/native/src/**/*.rs
 !plugins/tsconfig.json
 
 !scripts/
